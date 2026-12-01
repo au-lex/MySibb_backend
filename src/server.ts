@@ -17,15 +17,7 @@ import { connectDB } from "./config/db";
 import webhookRoutes from "./routes/webhookRoutes";
 import authRoutes from "./routes/authRoutes";
 import userRoutes from "./routes/userRoutes";
-import carRoutes from "./routes/vehicleRoutes";
-import cartRoutes from "./routes/cartRoutes";
-import wishlistRoutes from "./routes/wishlistRoutes";
-import addressRoutes from "./routes/addressRoutes";
-import shippingMethodRoutes from "./routes/shipping-methodRoutes"
-import orderRoutes from "./routes/orderRoutes";
-import walletRoutes from "./routes/walletRoutes";
-import savedCardRoutes from "./routes/cardRoutes";
-import linkedAccountRoutes from "./routes/linkaccRoutes";
+
 import notificationRoutes from "./routes/notificationRoutes";
 
 
@@ -84,15 +76,7 @@ app.get("/", (_req: Request, res: Response) => {
 
 app.use("/api/auth", authRoutes);
 app.use("/api/users", userRoutes);
-app.use("/api/cars", carRoutes);
-app.use("/api/cart", cartRoutes);
-app.use("/api/wishlist", wishlistRoutes);
-app.use("/api/addresses", addressRoutes);
-app.use("/api/shipping-methods", shippingMethodRoutes);
-app.use("/api/orders", orderRoutes);
-app.use("/api/wallet", walletRoutes);
-app.use("/api/cards", savedCardRoutes);
-app.use("/api/linked-accounts", linkedAccountRoutes);
+app
 app.use("/api/notifications", notificationRoutes);
 
 // ─── 404 Handler ─────────────────────────────────────────────────────────────
