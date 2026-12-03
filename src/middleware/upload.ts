@@ -1,25 +1,13 @@
-// middleware/upload.ts
-import multer from 'multer';
-import path from 'path';
+import multer from "multer";
 
-const storage = multer.memoryStorage();
+const IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 
-const ALLOWED_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif']);
-
-export const upload = multer({
-  storage,
-  limits: { fileSize: 5 * 1024 * 1024 },
+export const imageUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 8 * 1024 * 1024, files: 1 },
   fileFilter: (_req, file, cb) => {
-    const isImageMime = file.mimetype.startsWith('image/');
-    const ext = path.extname(file.originalname).toLowerCase();
-    const hasImageExt = ALLOWED_EXTENSIONS.has(ext);
-
-    if (!isImageMime && !hasImageExt) {
-      return cb(
-        new Error(
-          `"${file.fieldname}" must be an image file (got mimetype: ${file.mimetype || 'unknown'}, filename: "${file.originalname}")`
-        )
-      );
+    if (!IMAGE_MIMES.has(file.mimetype)) {
+      return cb(new Error(`Unsupported image type: ${file.mimetype || "unknown"}`));
     }
     cb(null, true);
   },
