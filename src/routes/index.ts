@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { protect } from "../middleware/auth";
-import { imageUpload } from "../middleware/upload";
+import { documentUpload, imageUpload } from "../middleware/upload";
 import { authLimiter, otpLimiter, toolLimiter } from "../middleware/rateLimit";
 import * as auth from "../controllers/auth";
 import * as user from "../controllers/user";
@@ -41,12 +41,16 @@ r.delete("/notifications", notif.clearAll);
 r.patch("/notifications/:id/read", notif.markRead);
 r.delete("/notifications/:id", notif.remove);
 
-r.post("/tools/plagiarism", toolLimiter, tools.doPlagiarism);
-r.post("/tools/paraphrase", toolLimiter, tools.doParaphrase);
-r.post("/tools/grammar", toolLimiter, tools.doGrammar);
-r.post("/tools/essay", toolLimiter, tools.doEssay);
-r.post("/tools/poem", toolLimiter, tools.doPoem);
-r.post("/tools/summarize", toolLimiter, tools.doSummarize);
+// Every text tool takes either JSON ({ text }) or multipart with an optional "file" (pdf, docx, txt).
+const file = documentUpload.single("file");
+r.post("/tools/extract", toolLimiter, file, tools.extractFile);
+r.post("/tools/plagiarism", toolLimiter, file, tools.doPlagiarism);
+r.post("/tools/ai-check", toolLimiter, file, tools.doAiCheck);
+r.post("/tools/paraphrase", toolLimiter, file, tools.doParaphrase);
+r.post("/tools/grammar", toolLimiter, file, tools.doGrammar);
+r.post("/tools/essay", toolLimiter, file, tools.doEssay);
+r.post("/tools/poem", toolLimiter, file, tools.doPoem);
+r.post("/tools/summarize", toolLimiter, file, tools.doSummarize);
 r.post("/tools/snap/solve", toolLimiter, imageUpload.single("image"), tools.snapSolve);
 r.post("/tools/snap/chat", toolLimiter, tools.snapChat);
 

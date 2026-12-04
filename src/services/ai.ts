@@ -87,21 +87,28 @@ export async function grammar(text: string): Promise<GrammarOut> {
 }
 
 // --------------------------------------------------------------------- Essay
-export const essay = (a: { topic: string; type: string; length: string; tone: string }) => {
+const SOURCE_CAP = 20000;
+const withSource = (source?: string) =>
+  source?.trim()
+    ? `\n\nUse the following uploaded material as the brief / reference. Draw on it, but do not copy it verbatim:\n"""\n${source.trim().slice(0, SOURCE_CAP)}\n"""`
+    : "";
+
+export const essay = (a: { topic: string; type: string; length: string; tone: string; source?: string }) => {
   const target = a.length.match(/\d+/)?.[0] ?? "600";
   return complete(
     "You are an expert essay writer. Write original, well-structured essays with a clear introduction, body paragraphs and a conclusion. " +
       "Use plain text with the headings 'Introduction', 'Body' (or titled body sections) and 'Conclusion'. No markdown symbols.",
-    `Write a ${a.type} essay in a ${a.tone} tone of about ${target} words on: ${a.topic}`,
+    `Write a ${a.type} essay in a ${a.tone} tone of about ${target} words on: ${a.topic || "the topic described in the material below"}` +
+      withSource(a.source),
     Math.min(8000, Math.ceil(Number(target) * 2.2) + 400)
   );
 };
 
 // ---------------------------------------------------------------------- Poem
-export const poem = (a: { topic: string; style: string; mood: string }) =>
+export const poem = (a: { topic: string; style: string; mood: string; source?: string }) =>
   complete(
     "You are a poet. Return ONLY the poem, optionally with a short title on the first line. Follow the requested form strictly.",
-    `Write a ${a.mood} ${a.style} poem about: ${a.topic}`,
+    `Write a ${a.mood} ${a.style} poem about: ${a.topic || "the theme of the material below"}` + withSource(a.source),
     1200
   );
 
@@ -217,3 +224,53 @@ export async function snapSolve(image: Buffer, mime: string, prompt?: string): P
 
 export const chat = (message: string, history: Msg[]) =>
   complete(SNAP_SYSTEM, [...history.slice(-20), { role: "user", content: message }], 2000);
+
+// ------------------------------------------------------------------ AI check
+export interface AiCheckOut {
+  aiPercent: number;
+  humanPercent: number;
+  verdict: string;
+  summary: string;
+  flagged: { snippet: string; reason: string }[];
+}
+
+const verdictOf = (ai: number) =>
+  ai < 20 ? "Likely human-written" : ai < 50 ? "Mostly human, with some AI-like passages" : ai < 80 ? "Mixed or possibly AI-assisted" : "Likely AI-generated";
+
+/**
+ * LLM-based estimate of how AI-written a text looks. No detector is reliable (they give false
+ * positives, especially on non-native writers and formal text), so the result is a signal, not
+ * proof. The server verifies every flagged snippet exists in the input and derives the verdict.
+ */
+export async function aiCheck(text: string): Promise<AiCheckOut> {
+  const raw = await complete(
+    "You are an expert at telling AI-generated text from human writing. Judge only the style: uniform sentence rhythm, generic phrasing, " +
+      "stock transitions, hedging, lack of concrete detail or personal voice, over-polished structure versus natural variation, specifics and quirks. " +
+      "Be conservative: never claim certainty, and do not penalise formal or non-native writing by itself. " +
+      'Respond with ONLY a JSON object: {"aiPercent": integer 0-100 (estimated share of the text that reads as AI-written), ' +
+      '"summary": string (2 short sentences on what drove the estimate), ' +
+      '"flagged": [{"snippet": string copied VERBATIM from the text (one sentence or less), "reason": string}]} with at most 6 flagged items. ' +
+      "Use an empty flagged array if nothing stands out.",
+    `Text to analyse:\n\n${text}`,
+    2000,
+    { json: true }
+  );
+  const out = parseJson<{ aiPercent?: number; summary?: string; flagged?: { snippet: string; reason: string }[] }>(raw);
+
+  const haystack = norm(text);
+  const seen = new Set<string>();
+  const flagged = (Array.isArray(out.flagged) ? out.flagged : [])
+    .filter((f) => f?.snippet && haystack.includes(norm(f.snippet)))
+    .filter((f) => (seen.has(norm(f.snippet)) ? false : (seen.add(norm(f.snippet)), true)))
+    .slice(0, 6)
+    .map((f) => ({ snippet: f.snippet.trim(), reason: String(f.reason ?? "").trim() }));
+
+  const aiPercent = Math.max(0, Math.min(100, Math.round(Number(out.aiPercent) || 0)));
+  return {
+    aiPercent,
+    humanPercent: 100 - aiPercent,
+    verdict: verdictOf(aiPercent),
+    summary: String(out.summary ?? "").trim(),
+    flagged,
+  };
+}

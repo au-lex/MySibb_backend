@@ -1,6 +1,6 @@
 import { Schema, model, Types } from "mongoose";
 
-export const TOOLS = ["plagiarism", "paraphrase", "grammar", "essay", "poem", "summarize", "snap"] as const;
+export const TOOLS = ["plagiarism", "paraphrase", "grammar", "essay", "poem", "summarize", "aicheck", "snap"] as const;
 export type ToolKey = (typeof TOOLS)[number];
 
 export interface IHistory {
