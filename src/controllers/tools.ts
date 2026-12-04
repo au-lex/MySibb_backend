@@ -7,6 +7,7 @@ import { UserModel } from "../models/User";
 import * as ai from "../services/ai";
 import { assertQuota, consumeQuota, usageOf } from "../services/quota";
 import { notify } from "../services/notify";
+import { extractText } from "../services/extract";
 
 const MAX_HISTORY = 50;
 const preview = (s: string, max = 60) => {
@@ -21,6 +22,7 @@ const NOTE: Record<ToolKey, [string, string]> = {
   essay: ["Essay is ready", "Your essay has finished generating."],
   poem: ["Poem is ready", "Your poem has finished generating."],
   summarize: ["Summary ready", "Your summary has been saved to history."],
+  aicheck: ["AI check complete", "Your AI content report is ready. Tap to view it."],
   snap: ["Snap solved", "Your solution is ready."],
 };
 
@@ -48,6 +50,25 @@ async function run<T>(
 
 const text = z.string().trim().min(1, "Text is required").max(60000, "Text is too long");
 
+// Text from an uploaded document (multipart field "file"), or "" when none was sent.
+const fileText = async (req: AuthRequest) =>
+  req.file ? extractText(req.file.buffer, req.file.mimetype, req.file.originalname) : "";
+
+// Text to work on: the uploaded file if there is one, otherwise the pasted `text` field.
+const inputText = async (req: AuthRequest) => text.parse((await fileText(req)) || req.body?.text);
+
+// Optional reference material for generators (essay / poem).
+const sourceText = async (req: AuthRequest) => (await fileText(req)).slice(0, 20000);
+
+const aiCheckReport = (a: ai.AiCheckOut) => {
+  let out = `AI content report\nAI-generated likelihood: ${a.aiPercent}%\nHuman-written likelihood: ${a.humanPercent}%\nVerdict: ${a.verdict}`;
+  if (a.summary) out += `\n\n${a.summary}`;
+  if (a.flagged.length) {
+    out += "\n\nPassages that read as AI-like:\n" + a.flagged.map((f, i) => `${i + 1}. "${f.snippet}"\n   ${f.reason}`).join("\n");
+  }
+  return out + "\n\nNote: AI detection is an estimate and can be wrong. Do not treat it as proof.";
+};
+
 // ---- reports (same text the Flutter models produce, stored as history output)
 const grammarReport = (g: ai.GrammarOut) => {
   let out = `Corrected text:\n${g.corrected}`;
@@ -64,7 +85,7 @@ const plagiarismReport = (p: ai.PlagiarismOut) => {
 };
 
 export const doPlagiarism = asyncHandler(async (req: AuthRequest, res: Response) => {
-  const { text: t } = z.object({ text }).parse(req.body);
+  const t = await inputText(req);
   const wc = t.split(/\s+/).length;
   if (wc < 10) throw new HttpError(400, "Enter at least 10 words");
   if (wc > 5000) throw new HttpError(400, "Over the 5000 word limit. Trim your text.");
@@ -74,16 +95,30 @@ export const doPlagiarism = asyncHandler(async (req: AuthRequest, res: Response)
   });
 });
 
+export const doAiCheck = asyncHandler(async (req: AuthRequest, res: Response) => {
+  const t = await inputText(req);
+  const wc = t.split(/\s+/).length;
+  if (wc < 30) throw new HttpError(400, "Enter at least 30 words for a reliable check");
+  if (wc > 5000) throw new HttpError(400, "Over the 5000 word limit. Trim your text.");
+  await run(req, res, "aicheck", t, async () => {
+    const data = await ai.aiCheck(t);
+    return { data, output: aiCheckReport(data) };
+  });
+});
+
 export const doParaphrase = asyncHandler(async (req: AuthRequest, res: Response) => {
-  const b = z.object({ text, mode: z.enum(["Standard", "Fluent", "Formal", "Creative", "Shorten"]).default("Standard") }).parse(req.body);
-  await run(req, res, "paraphrase", b.text, async () => {
-    const out = await ai.paraphrase(b.text, b.mode);
+  const { mode } = z
+    .object({ mode: z.enum(["Standard", "Fluent", "Formal", "Creative", "Shorten"]).default("Standard") })
+    .parse(req.body ?? {});
+  const t = await inputText(req);
+  await run(req, res, "paraphrase", t, async () => {
+    const out = await ai.paraphrase(t, mode);
     return { data: { text: out }, output: out };
   });
 });
 
 export const doGrammar = asyncHandler(async (req: AuthRequest, res: Response) => {
-  const { text: t } = z.object({ text }).parse(req.body);
+  const t = await inputText(req);
   await run(req, res, "grammar", t, async () => {
     const data = await ai.grammar(t);
     return { data, output: grammarReport(data) };
@@ -93,14 +128,16 @@ export const doGrammar = asyncHandler(async (req: AuthRequest, res: Response) =>
 export const doEssay = asyncHandler(async (req: AuthRequest, res: Response) => {
   const b = z
     .object({
-      topic: z.string().trim().min(3, "Enter a topic").max(500),
+      topic: z.string().trim().max(500).default(""),
       type: z.string().trim().min(1).max(40).default("Argumentative"),
       length: z.string().trim().max(40).default("Medium · 600"),
       tone: z.string().trim().max(40).default("Academic"),
     })
-    .parse(req.body);
-  await run(req, res, "essay", b.topic, async () => {
-    const out = await ai.essay(b);
+    .parse(req.body ?? {});
+  const source = await sourceText(req);
+  if (!source && b.topic.length < 3) throw new HttpError(400, "Enter a topic or upload a file");
+  await run(req, res, "essay", b.topic || req.file?.originalname || "Essay", async () => {
+    const out = await ai.essay({ ...b, source });
     return { data: { text: out }, output: out };
   });
 });
@@ -108,13 +145,15 @@ export const doEssay = asyncHandler(async (req: AuthRequest, res: Response) => {
 export const doPoem = asyncHandler(async (req: AuthRequest, res: Response) => {
   const b = z
     .object({
-      topic: z.string().trim().min(2, "Enter a topic").max(500),
+      topic: z.string().trim().max(500).default(""),
       style: z.string().trim().min(1).max(40).default("Free verse"),
       mood: z.string().trim().min(1).max(40).default("Reflective"),
     })
-    .parse(req.body);
-  await run(req, res, "poem", b.topic, async () => {
-    const out = await ai.poem(b);
+    .parse(req.body ?? {});
+  const source = await sourceText(req);
+  if (!source && b.topic.length < 2) throw new HttpError(400, "Enter a topic or upload a file");
+  await run(req, res, "poem", b.topic || req.file?.originalname || "Poem", async () => {
+    const out = await ai.poem({ ...b, source });
     return { data: { text: out }, output: out };
   });
 });
@@ -128,11 +167,24 @@ export const doSummarize = asyncHandler(async (req: AuthRequest, res: Response) 
       format: z.enum(["Paragraph", "Key takeaways", "Chapter by chapter"]).default("Key takeaways"),
       content: z.string().max(150000, "Content is too long. Send a shorter excerpt.").default(""),
     })
-    .refine((v) => v.title || v.content.trim(), "Enter a book title or provide the book text")
-    .parse(req.body);
-  await run(req, res, "summarize", b.title || b.content, async () => {
-    const out = await ai.summarize(b);
+    .parse(req.body ?? {});
+  const fromFile = await fileText(req);
+  if (fromFile.length > 150000) throw new HttpError(400, "File is too long. Send a shorter excerpt.");
+  const content = fromFile || b.content;
+  if (!b.title && !content.trim()) throw new HttpError(400, "Enter a book title or provide the book text");
+  await run(req, res, "summarize", b.title || content, async () => {
+    const out = await ai.summarize({ ...b, content });
     return { data: { text: out }, output: out };
+  });
+});
+
+// Turns an uploaded document into text so the app can drop it into any input box. No quota used.
+export const extractFile = asyncHandler(async (req: AuthRequest, res: Response) => {
+  if (!req.file) throw new HttpError(400, "Attach a file in the 'file' field");
+  const t = await extractText(req.file.buffer, req.file.mimetype, req.file.originalname);
+  res.json({
+    success: true,
+    data: { text: t, words: t.split(/\s+/).length, filename: req.file.originalname },
   });
 });
 
